@@ -119,17 +119,22 @@ static const char *TAG = "out_bac";
  *   7  status bitfield -- every bit of it is already BI1..BI6. A float whose
  *      value is 0b101101 is not data, it is a Modbus workaround.
  */
-/* The two registers that are ENUMERATIONS rather than measurements. BACnet
- * has an object type for exactly this, so they are Multi-State Inputs and a
- * BMS shows "Task watchdog" where an AI could only show 7.0.
+/* The registers that are ENUMERATIONS rather than measurements -- four of
+ * them: 9 test result, 12 beeper, 13 UPS state, 18 reset reason. BACnet has
+ * an object type for exactly this, so they are Multi-State Inputs and a BMS
+ * shows "Task watchdog" where an AI could only show 7.0.
  *
  * The instance rule does not change: still the Modbus address + 1. MSI and AI
  * are different object types, so MSI10 collides with nothing, and the point
  * list keeps one arithmetic rule for every object on the device.
  *
  * Nor do the VALUES change between protocols. An MSI present-value is 1..N by
- * ANSI/ASHRAE 135, and both these registers were made 1-based in out_common
- * for that reason, so a 4 on Modbus is state 4 here. */
+ * ANSI/ASHRAE 135, and every register in this list was made 1-based in
+ * out_common for that reason, so a 4 on Modbus is state 4 here.
+ *
+ * ADDING ONE: the prose in bacnet/CMakeLists.txt and bacnet/README-GENESIS.md
+ * names this function as the list and states how many it holds. 12 and 13
+ * were added here without either being updated; do not repeat that. */
 static bool reg_is_enum(int addr)
 {
     return addr == OUT_R_TEST_RESULT || addr == OUT_R_RESET_REASON ||

@@ -6,16 +6,17 @@
 # The source list is NOT a guess. It is bacnet-stack's own
 # ports/esp32/extra_script.py, m5stamplc-mstp environment: its common group
 # plus its MS/TP transport group, which is the upstream author's answer to
-# "what does MS/TP on an ESP32 need". Two deliberate changes to that list:
+# "what does MS/TP on an ESP32 need". Three deliberate changes to that list:
 #
 #   - bo.c (Binary Output) is left OUT. A BO models a physical output this
 #     board does not have, and in this stack it is commandable: a priority
 #     array, a relinquish default and a second way to set the same value.
 #   - ms-input.c (Multi-State Input) is ADDED, with its helper
-#     basic/sys/state_name.c, for the two registers that are enumerations
-#     rather than measurements. state_name.c strdup()s every label, so unlike
-#     the device object's name there is no lifetime question about the state
-#     text we hand it.
+#     basic/sys/state_name.c, for the registers that are enumerations rather
+#     than measurements. reg_is_enum() in out_bacnet.c is the list, and it
+#     holds four: 9, 12, 13 and 18. state_name.c strdup()s every label, so
+#     unlike the device object's name there is no lifetime question about
+#     the state text we hand it.
 #   - bv.c (Binary Value) is ADDED, for the one writable point on the device:
 #     BV1, which starts a battery self-test. It is NOT commandable here,
 #     because BACNET_OBJECT_BINARY_VALUE_COMMANDABLE is not defined below --

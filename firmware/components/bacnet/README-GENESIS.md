@@ -49,16 +49,25 @@ This resolves "confirm `bacnet-stack` licence terms" from the project brief's
 
 - **every header** (270 files, 1.07 MB) — the stack cross-includes widely and
   cherry-picking headers would break on the next update for no real saving
-- **60 source files** (1.75 MB) — the list is not a guess. It is
+- **62 source files** (1.81 MB) — the list is not a guess. It is
   bacnet-stack's own `ports/esp32/extra_script.py`, `m5stamplc-mstp`
   environment: its common group plus its MS/TP transport group. That is the
   upstream author's own answer to "what does MS/TP on an ESP32 need."
 
-Two deliberate changes to that list:
+Three deliberate changes to that list:
 
 - **`basic/object/bo.c` (Binary Output) is left out.** A BO models a physical
   output this board does not have, and in this stack it is commandable: a
   priority array, a relinquish default and a second route to the same value.
+- **`basic/object/ms-input.c` (Multi-State Input) is added**, with its helper
+  `basic/sys/state_name.c`, for the registers that are enumerations rather
+  than measurements. `reg_is_enum()` in `out_bacnet.c` is the list — four
+  of them: 9 (self-test result), 12 (beeper), 13 (UPS state) and 18 (last
+  reset reason). An MSI names its states, so a BMS shows "aborted" where an
+  AI would have shown 5.0. `state_name.c` `strdup()`s every label, so unlike
+  the device object's name there is no lifetime question about the state text
+  we hand it. **These two files are why the count is 62 and not 60** — the
+  `bo.c`/`bv.c` swap either side of them is net zero.
 - **`basic/object/bv.c` (Binary Value) is added**, on 2026-11-23, for BV1 —
   the one writable point on the device, which starts a battery self-test.
   Adding BV1 cost **3584 bytes** of flash, measured end to end (0x15fd20 ->
@@ -82,7 +91,7 @@ Nothing from `ports/esp32/` was copied. See below.
 `basic/object/client/device-client.c`. Only the first is vendored here, because
 only the first is in the port's list. `device.h` *is* present (all headers are),
 so adding `device.c` back later looks harmless and would give duplicate symbols
-at link time. The vendored `.c` count is 60 and `CMakeLists.txt` lists 60; if
+at link time. The vendored `.c` count is 62 and `CMakeLists.txt` lists 62; if
 those ever disagree, that is the bug.
 
 **Configuration is by `-D`, not by editing `config.h`.** The defines in

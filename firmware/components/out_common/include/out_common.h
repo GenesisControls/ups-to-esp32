@@ -77,13 +77,16 @@ enum {                          /* input registers (FC4), mirrored as holding */
      * OL/OB/LB/CHRG/DISCHRG/RB/OVER and carries no alarm bit. What makes it
      * sound is already on the bus as discretes 1-4.
      *
-     * CLAIMED FROM THE RESERVED 12-15 RANGE on 2026-11-23. That range belongs
-     * to the shared map and the brief says not to take one without going
-     * through the other track -- this needs relaying, not assuming. */
+     * CLAIMED FROM THE RESERVED RANGE on 2026-11-23, when that range was
+     * 12-15. It belongs to the shared map, so the claim was relayed and not
+     * assumed: applied to ups-modbus-monitoring/README.md, which is the
+     * authority for that map, and committed there on 2026-11-26. Settled --
+     * do not relay it again. Reserved is now 14-15. */
     OUT_R_BEEPER,
     /* 13: what the UPS is DOING, in one point -- see out_common.c for how it
      * is decided and why "on battery" beats a running test. Claimed from the
-     * reserved range on 2026-11-23 alongside 12; both need relaying. */
+     * reserved range on 2026-11-23 alongside 12 and relayed with it; both are
+     * in the shared map as of 2026-11-26. Settled -- do not relay again. */
     OUT_R_UPS_STATE,
     /* 14-15 reserved for further UPS facts */
     OUT_R_FW_VERSION = 16,
