@@ -94,9 +94,16 @@ everything looks right and nothing works, try 8N2.
 
 Data format is not offered: ANSI/ASHRAE 135 fixes MS/TP at 8N1.
 
-The point set is BI1&ndash;BI11 and AI1&ndash;AI19, read-only, plus **BV1
-&ldquo;Start battery self-test&rdquo;**, which is the only writable object on
-the device. See `genesis-registers.md`.
+The point set is read-only and uses three object types. **BI1–BI11** are
+discretes 0–10. **Twelve Analog Inputs** carry the measurements, at
+AI1–AI7, AI9, AI11, AI12, AI17 and AI18. **Four Multi-State Inputs** carry
+the registers that are enumerations rather than measurements: MSI10, MSI13,
+MSI14 and MSI19. The AI numbering has holes in it because every instance is
+its Modbus address plus one, and an address that is reserved, a bitfield or
+an enumeration has no Analog Input — a missing AI is the map, not a fault.
+On top of those sits **BV1 “Start battery self-test”**, the only writable
+object on the device. See `genesis-registers.md` for every object with the
+register behind it.
 
 **Device ID 0 derives it from the chip MAC**, which is the default and the
 right answer for twenty adapters. A fixed default would mean twenty devices

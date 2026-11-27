@@ -5,18 +5,28 @@
  *
  * OBJECT NUMBERING. Instance = the Modbus address + 1, for every point:
  *
- *     BI1..BI11  <- discretes 0..10
- *     AI1..AI19  <- registers 0..18, minus the ones that make no sense here
- *     MSI10/MSI19 <- registers 9 and 18, which are enumerations rather than
- *                    measurements, so they are Multi-State Inputs with named
- *                    states instead of floats a person has to decode
+ *     BI1..BI11   <- discretes 0..10
+ *     twelve AIs  <- registers 0..6, 8, 10, 11, 16, 17, which is everything
+ *                    left once the five below are taken out and the reserved
+ *                    addresses 14/15 are skipped. That lands them on AI1..AI7,
+ *                    AI9, AI11, AI12, AI17, AI18 -- the numbering has holes
+ *                    because the +1 rule is kept, not because a point is
+ *                    missing.
+ *     four MSIs   <- registers 9, 12, 13, 18, which are enumerations rather
+ *                    than measurements, so they are Multi-State Inputs with
+ *                    named states instead of floats a person has to decode:
+ *                    MSI10, MSI13, MSI14, MSI19. reg_is_enum() below is the
+ *                    list, and the note above it says what to update when it
+ *                    grows -- THIS BLOCK INCLUDED.
+ *     no object   <- register 7, the status bitfield. Every bit of it is
+ *                    already BI1..BI6.
  *
  * This deliberately departs from the "BACnet (proposed)" table in the project
  * brief, which had BI1 = On battery and BI2 = Online -- the reverse of the
  * Modbus discretes. One ordering for both protocols is worth more than
  * matching a proposal that was marked as one, because the alternative is a
- * commissioning engineer holding two different maps for the same twelve
- * facts. The +1 is because BACnet instances conventionally start at 1 and
+ * commissioning engineer holding two different maps for one set of facts.
+ * The +1 is because BACnet instances conventionally start at 1 and
  * Modbus addresses at 0; it is the only arithmetic between the two maps.
  *
  * WHAT BACNET DOES BETTER THAN MODBUS, AND WHERE WE USE IT.
@@ -132,9 +142,19 @@ static const char *TAG = "out_bac";
  * ANSI/ASHRAE 135, and every register in this list was made 1-based in
  * out_common for that reason, so a 4 on Modbus is state 4 here.
  *
- * ADDING ONE: the prose in bacnet/CMakeLists.txt and bacnet/README-GENESIS.md
- * names this function as the list and states how many it holds. 12 and 13
- * were added here without either being updated; do not repeat that. */
+ * ADDING ONE means editing prose in four other places, every one of which
+ * either counts these registers or names them one by one:
+ *
+ *   - the OBJECT NUMBERING block at the top of THIS file
+ *   - bacnet/CMakeLists.txt and bacnet/README-GENESIS.md, which name this
+ *     function as the list and say how many it holds
+ *   - docs/genesis-commissioning.md, which hands a commissioning engineer
+ *     the object types and the instance numbers
+ *   - docs/genesis-registers.md, which lists every object on the device
+ *
+ * 12 and 13 were added here and NOT ONE of them was updated. Do not repeat
+ * that. A stale count in the commissioning doc is the expensive one: it
+ * sends someone on site looking for an AI that is really an MSI. */
 static bool reg_is_enum(int addr)
 {
     return addr == OUT_R_TEST_RESULT || addr == OUT_R_RESET_REASON ||
