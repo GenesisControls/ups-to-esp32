@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Does this firmware DERIVE its discretes the way the contract says?
+
+The cross-track checks in `ups-modbus-monitoring/tools/cross_track_check.py`
+compare addresses, names, units, scales and enumerations between the tracks.
+They do not compare derivations, and that is not an oversight anyone chose: on
+2026-12-08 a guard was written onto discrete 0 in `out_common.c`, reverted, and
+would have passed that suite 18/18 in silence. `out_common.c` is read by three
+checks there -- register 9's translation, the comm-OK window and the BACnet
+object partition -- and nothing in it parses `p->discrete[...] = ...` at all.
+This script is that missing half, for this track only.
+
+WHAT IT ASSERTS, AND WHY IT IS NOT A COPY OF THE OTHER SUITE
+
+README in the contract repo carries the rule, under its discretes table:
+
+    where a track serves the remedy, discrete 0 stays raw
+
+So `OL OFF` reading `Online = true` is correct HERE and wrong on the Windows
+bridge, and the divergence is deliberate. This script therefore asserts the
+divergence rather than flagging it: discrete 0 must be the raw `OL` bit, AND
+the licence for that must hold -- discrete 10 derived from OFF/BYPASS, reaching
+BOTH protocol outputs, with register 13 testing not-protecting before online.
+Drop any part of the licence and the raw discrete 0 stops being safe, silently,
+because a bypassed UPS then reads Online = true with nothing on the bus to
+contradict it.
+
+The guarded half of the rule is pinned over there, by `points_selftest.py`
+asserting `Online = false` for `OL BYPASS` outright. We do not re-asserta it
+here: that would be a seventh written copy of the map, which is the problem
+this family of tools exists to shrink.
+
+THREE EXIT CODES, ON PURPOSE
+
+    0   every check ran and agreed
+    1   DRIFT -- this firmware violates the rule
+    2   CANNOT VERIFY -- the contract is unreachable, or its anchors moved, or
+        fewer checks ran than expected
+
+2 is the one that matters. A check that cannot find its subject does not
+crash: it passes. Every silent failure in this project's history has had that
+shape -- an orphaned spec copy read green, thirteen assertions whose subject
+moved reported as one ordinary failure, a renamed table compared against
+nothing. So the count of checks that ran is pinned, and a missing anchor is
+never a pass.
+
+IT READS WORKING TREES, NOT COMMITS, in both repos -- deliberately, to catch
+drift before it is pushed, which means a result here can change between two
+runs of unchanged code. The provenance line says which revisions were read.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SOURCES = {
+    "out_common.c": "firmware/components/out_common/out_common.c",
+    "out_common.h": "firmware/components/out_common/include/out_common.h",
+    "out_modbus.c": "firmware/components/out_modbus/out_modbus.c",
+    "out_bacnet.c": "firmware/components/out_bacnet/out_bacnet.c",
+}
+
+EXPECTED_CHECKS = 8
+
+
+class CannotVerify(Exception):
+    """The subject or the spec is not where it should be. Never a pass."""
+
+
+def read(path: Path) -> str:
+    if not path.is_file():
+        raise CannotVerify("missing: %s" % path)
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def git(repo: Path, *args: str) -> str:
+    try:
+        out = subprocess.run(["git", "-C", str(repo)] + list(args),
+                             capture_output=True, text=True, timeout=30)
+        return out.stdout.strip() if out.returncode == 0 else "?"
+    except Exception:
+        return "?"
+
+
+def flat(text: str) -> str:
+    """Whitespace-insensitive, so a reflowed paragraph still matches."""
+    return " ".join(text.split())
+
+
+def assignment(text: str, lhs: str, what: str) -> tuple[str, int]:
+    """The right-hand side of `p->discrete[lhs] = ...;` and where it starts.
+
+    Matched across newlines: these expressions get wrapped, and a line-based
+    search would have missed the two-line form this very script was written
+    after.
+    """
+    m = re.search(r"p->discrete\[" + re.escape(lhs) + r"\]\s*=\s*(.*?);",
+                  text, re.S)
+    if not m:
+        raise CannotVerify("no assignment to %s found (%s)" % (lhs, what))
+    return flat(m.group(1)), m.start()
+
+
+# --------------------------------------------------------------------------
+# the firmware side: is discrete 0 raw, and is the licence for raw intact?
+# --------------------------------------------------------------------------
+
+def check_discrete_0_is_raw(src, contract):
+    """Discrete 0 is the raw OL bit. A guard here is the bridge's shape."""
+    rhs, _ = assignment(src["out_common.c"], "OUT_D_ONLINE", "discrete 0")
+    if rhs != "ok && (d.status & UPS_STATUS_ONLINE)":
+        return ["discrete 0 is not the raw OL bit: %r" % rhs]
+    banned = ("not_protecting", "NST_OFF", "BYPASS",
+              "OUT_D_OUTPUT_NOT_PROTECTING")
+    hit = [b for b in banned if b in rhs]
+    if hit:
+        return ["discrete 0 carries a not-protecting guard (%s). That is the "
+                "Windows bridge's derivation, not this track's: README says "
+                "raw where the track serves the remedy, and this one does."
+                % ", ".join(hit)]
+    return []
+
+
+def check_discrete_10_is_derived(src, contract):
+    """Discrete 10 states the unprotected case positively."""
+    rhs, _ = assignment(src["out_common.c"], "OUT_D_OUTPUT_NOT_PROTECTING",
+                        "discrete 10")
+    missing = [t for t in ("NST_OFF", "NST_BYPASSAUTO", "NST_BYPASSMAN")
+               if t not in rhs]
+    if missing:
+        return ["discrete 10 does not cover %s: %r" % (", ".join(missing), rhs)]
+    return []
+
+
+def check_discrete_enum(src, contract):
+    """Discrete 10 is at index 10, and the array is sized for eleven."""
+    text = src["out_common.h"]
+    m = re.search(r"enum\s*\{[^{}]*?OUT_D_ONLINE\s*=\s*0\s*,(.*?)\}", text, re.S)
+    if not m:
+        raise CannotVerify("the discrete enum is not where it was in out_common.h")
+    members = ["OUT_D_ONLINE"] + [
+        w for w in re.findall(r"\b(OUT_D_[A-Z0-9_]+)\b", m.group(1))
+    ]
+    problems = []
+    if len(members) != 11:
+        problems.append("the discrete enum holds %d members, expected 11: %s"
+                        % (len(members), members))
+    elif members[10] != "OUT_D_OUTPUT_NOT_PROTECTING":
+        problems.append("index 10 is %s, not OUT_D_OUTPUT_NOT_PROTECTING"
+                        % members[10])
+    n = re.search(r"#define\s+OUT_DISCRETE_N\s+(\d+)", text)
+    if not n:
+        raise CannotVerify("OUT_DISCRETE_N is not defined in out_common.h")
+    if int(n.group(1)) != 11:
+        problems.append("OUT_DISCRETE_N is %s, expected 11" % n.group(1))
+    return problems
+
+
+def _bounded_by_n(text: str, what: str) -> list[str]:
+    """Every loop over the discretes must be bounded by the symbol.
+
+    A numeric literal would publish a fixed count that stops tracking the
+    enum, which is how the upper discretes would quietly stop reaching a bus.
+    """
+    loops = re.findall(r"for\s*\(\s*int\s+i\s*=\s*0\s*;\s*i\s*<\s*([A-Za-z0-9_]+)\s*;",
+                       text)
+    discrete_loops = [b for b in loops if "DISCRETE" in b or b.isdigit()]
+    bad = [b for b in discrete_loops if b != "OUT_DISCRETE_N"]
+    if bad:
+        return ["%s loops over the discretes with bound(s) %s, not "
+                "OUT_DISCRETE_N" % (what, ", ".join(bad))]
+    if "OUT_DISCRETE_N" not in text:
+        return ["%s never mentions OUT_DISCRETE_N, so it cannot be publishing "
+                "all eleven discretes" % what]
+    return []
+
+
+def check_discrete_10_reaches_modbus(src, contract):
+    """All eleven discretes reach FC2, and the FC1 mirror copies them."""
+    text = src["out_modbus.c"]
+    problems = _bounded_by_n(text, "out_modbus.c")
+    if not re.search(r"s_disc\[\s*\(\s*OUT_DISCRETE_N\s*\+\s*7\s*\)\s*/\s*8\s*\]", text):
+        problems.append("the FC2 bitfield is no longer sized from "
+                        "OUT_DISCRETE_N, so discrete 10 may not fit")
+    if not re.search(r"memcpy\s*\(\s*s_coil\s*,\s*s_disc\s*,", text):
+        problems.append("the FC1 coil mirror no longer copies the whole "
+                        "discrete image")
+    return problems
+
+
+def check_discrete_10_reaches_bacnet(src, contract):
+    """Eleven BIs get created, and discrete 10 has its active/inactive text."""
+    text = src["out_bacnet.c"]
+    problems = _bounded_by_n(text, "out_bacnet.c")
+    if not re.search(r"BI_TEXT\[\s*OUT_DISCRETE_N\s*\]", text):
+        problems.append("BI_TEXT is no longer sized from OUT_DISCRETE_N")
+    if "OUT_D_OUTPUT_NOT_PROTECTING" not in text:
+        problems.append("no BI_TEXT entry for OUT_D_OUTPUT_NOT_PROTECTING, so "
+                        "BI11 would carry no state text")
+    if not re.search(r"Binary_Input_Create\s*\(\s*\(uint32_t\)\s*i\s*\+\s*1\s*\)", text):
+        problems.append("the BI instances are no longer created as i + 1, so "
+                        "BI numbering may not match the discretes")
+    return problems
+
+
+def check_register_13_order(src, contract):
+    """Register 13 must test not-protecting BEFORE online.
+
+    This is the other half of what licenses a raw discrete 0: with the order
+    reversed, an OL OFF unit would report NORMAL and the unprotected state
+    would exist nowhere on the bus except discrete 10.
+    """
+    text = src["out_common.c"]
+    def at(state):
+        m = re.search(r"OUT_R_UPS_STATE\s*\]\s*=\s*OUT_STATE_" + state + r"\s*;", text)
+        if not m:
+            raise CannotVerify("register 13 has no %s branch" % state)
+        return m.start()
+    np_at = at("NOT_PROTECTING")
+    problems = []
+    for later in ("SELF_TEST", "NORMAL"):
+        if at(later) < np_at:
+            problems.append("register 13 reaches %s before NOT_PROTECTING, so "
+                            "an unprotected UPS would report as %s"
+                            % (later, later))
+    return problems
+
+
+# --------------------------------------------------------------------------
+# the contract side: is the rule we are asserting still the rule?
+# --------------------------------------------------------------------------
+
+def check_contract_rule(src, contract):
+    """README still carves out the raw case for a track serving the remedy.
+
+    Not a parse of meaning -- a presence check on the spec. If the other track
+    rewrites this rule, we must not go on asserting the old one in green.
+    """
+    text = flat(contract)
+    for anchor in ("discrete 0 derives differently on the two tracks",
+                   "where a track serves the remedy, discrete 0 stays raw"):
+        if anchor not in text:
+            raise CannotVerify(
+                "README no longer contains %r. The rule this script asserts "
+                "may have changed: re-read it before trusting any result "
+                "here." % anchor)
+    return []
+
+
+def check_contract_table_row(src, contract):
+    """README's discrete 0 row still defers to that prose.
+
+    The row read a plain `OL` in `ups.status` until 2026-12-08 and now reads
+    "less OFF/BYPASS (see below)". Either way it must point at the prose; a row
+    that states one derivation flatly would mean the carve-out is gone.
+    """
+    for line in contract.splitlines():
+        if re.match(r"\s*\|\s*0\s*\|\s*Online\s*\|", line):
+            if "OL" not in line:
+                raise CannotVerify("README's discrete 0 row no longer "
+                                   "mentions the OL bit: %r" % line.strip())
+            if not re.search(r"OFF|BYPASS|see below", line):
+                raise CannotVerify(
+                    "README's discrete 0 row no longer defers to the prose "
+                    "rule: %r. The divergence may have been withdrawn."
+                    % line.strip())
+            return []
+    raise CannotVerify("README has no discretes row for 0")
+
+
+CHECKS = [
+    ("discrete 0 is the raw OL bit",        check_discrete_0_is_raw),
+    ("discrete 10 covers OFF and BYPASS",   check_discrete_10_is_derived),
+    ("the discrete enum and its count",     check_discrete_enum),
+    ("discrete 10 reaches Modbus",          check_discrete_10_reaches_modbus),
+    ("discrete 10 reaches BACnet",          check_discrete_10_reaches_bacnet),
+    ("register 13 orders worst first",      check_register_13_order),
+    ("README still carries the rule",       check_contract_rule),
+    ("README's discrete 0 row",             check_contract_table_row),
+]
+
+
+def find_contract(argv: list[str]) -> Path:
+    """argv[1], then $UPS_CONTRACT_REPO, then the sibling checkout.
+
+    A path given on purpose is NOT allowed to fall through to the sibling: a
+    wrong path someone typed should fail loudly rather than be quietly
+    replaced by a different repo. That is the failure mode that let a run
+    print one repo's provenance while reading another's files.
+    """
+    if len(argv) > 1:
+        p = Path(argv[1])
+        if not (p / "README.md").is_file():
+            raise CannotVerify("no README.md under the path given: %s" % p)
+        return p
+    env = os.environ.get("UPS_CONTRACT_REPO")
+    if env:
+        p = Path(env)
+        if not (p / "README.md").is_file():
+            raise CannotVerify("no README.md under $UPS_CONTRACT_REPO: %s" % p)
+        return p
+    p = ROOT.parent / "ups-modbus-monitoring"
+    if not (p / "README.md").is_file():
+        raise CannotVerify(
+            "the contract repo is not at %s. Pass its path as an argument or "
+            "set UPS_CONTRACT_REPO. This script will not guess." % p)
+    return p
+
+
+def provenance(label: str, repo: Path) -> None:
+    rev = git(repo, "rev-parse", "--short", "HEAD")
+    branch = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    dirty = git(repo, "status", "--porcelain")
+    mark = " +uncommitted" if dirty and dirty != "?" else ""
+    print("  %-9s %s  (%s at %s%s)" % (label, repo, branch, rev, mark))
+
+
+def main(argv: list[str]) -> int:
+    try:
+        contract_repo = find_contract(argv)
+        src = {k: read(ROOT / v) for k, v in SOURCES.items()}
+        contract = read(contract_repo / "README.md")
+    except CannotVerify as e:
+        print("CANNOT VERIFY: %s" % e)
+        return 2
+
+    print("Derivation check -- both of these are WORKING TREES, not commits:")
+    provenance("firmware", ROOT)
+    provenance("contract", contract_repo)
+    print()
+
+    ran, problems = 0, []
+    for name, fn in CHECKS:
+        try:
+            found = fn(src, contract)
+        except CannotVerify as e:
+            print("CANNOT VERIFY: %s" % e)
+            print("  (%d of %d checks had run)" % (ran, EXPECTED_CHECKS))
+            return 2
+        ran += 1
+        if found:
+            print("  FAIL  %s" % name)
+            for p in found:
+                print("        %s" % p)
+            problems += found
+        else:
+            print("  ok    %s" % name)
+
+    print()
+    if ran != EXPECTED_CHECKS:
+        print("CANNOT VERIFY: %d of %d checks ran. A check that does not run "
+              "is not a check that passed." % (ran, EXPECTED_CHECKS))
+        return 2
+    if problems:
+        print("DRIFT: %d problem(s). This firmware no longer derives its "
+              "discretes the way the contract says." % len(problems))
+        return 1
+    print("All %d checks agree: discrete 0 is raw, and the licence for raw "
+          "holds." % ran)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
