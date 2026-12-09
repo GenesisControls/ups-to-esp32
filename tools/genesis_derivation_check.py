@@ -108,20 +108,47 @@ def assignment(text: str, lhs: str, what: str) -> tuple[str, int]:
 # the firmware side: is discrete 0 raw, and is the licence for raw intact?
 # --------------------------------------------------------------------------
 
+#: Tokens that would make discrete 0 the Windows bridge's derivation instead
+#: of ours. Matched as WHOLE IDENTIFIERS, because NST_OFFLINE contains NST_OFF:
+#: a substring test would read a redundant "online and not offline" term as an
+#: OFF/BYPASS guard that is not there. Split on [A-Za-z0-9_]+ rather than a
+#: word-boundary regex, because the first attempt at this fix passed one
+#: through a shell heredoc and a non-raw Python string and left literal 0x08
+#: bytes in the pattern: the guard test then matched nothing at all.
+GUARD_TOKENS = ("not_protecting", "OUT_D_OUTPUT_NOT_PROTECTING",
+                "NST_OFF", "NST_BYPASSAUTO", "NST_BYPASSMAN")
+
+
 def check_discrete_0_is_raw(src, contract):
-    """Discrete 0 is the raw OL bit. A guard here is the bridge's shape."""
+    """Discrete 0 is the raw OL bit, gated on `ok`, with no OFF/BYPASS term.
+
+    Matched by content, not against one literal string. The first version of
+    this check compared the whole right-hand side to
+    `ok && (d.status & UPS_STATUS_ONLINE)` and only then looked for guard
+    tokens, which was wrong twice over: a harmless reformat of that line --
+    added parentheses, a rewrap, a renamed local -- read as a changed
+    derivation, and the guard-token test could never run at all, because any
+    text that could contain a guard token had already failed the literal
+    compare. A check that cannot fire is the defect this tool exists to
+    catch, and it shipped inside the tool.
+    """
     rhs, _ = assignment(src["out_common.c"], "OUT_D_ONLINE", "discrete 0")
-    if rhs != "ok && (d.status & UPS_STATUS_ONLINE)":
-        return ["discrete 0 is not the raw OL bit: %r" % rhs]
-    banned = ("not_protecting", "NST_OFF", "BYPASS",
-              "OUT_D_OUTPUT_NOT_PROTECTING")
-    hit = [b for b in banned if b in rhs]
+    problems = []
+    if "UPS_STATUS_ONLINE" not in rhs:
+        problems.append("discrete 0 is not derived from the OL status bit: %r"
+                        % rhs)
+    words = set(re.findall("[A-Za-z0-9_]+", rhs))
+    if "ok" not in words:
+        problems.append("discrete 0 is not gated on `ok`, so it would not read "
+                        "false with the link down: %r" % rhs)
+    hit = [t for t in GUARD_TOKENS if t in words]
     if hit:
-        return ["discrete 0 carries a not-protecting guard (%s). That is the "
-                "Windows bridge's derivation, not this track's: README says "
-                "raw where the track serves the remedy, and this one does."
-                % ", ".join(hit)]
-    return []
+        problems.append(
+            "discrete 0 carries a not-protecting guard (%s). That is the "
+            "Windows bridge's derivation, not this track's: README says raw "
+            "where the track serves the remedy, and this track serves it. "
+            "Expression: %r" % (", ".join(hit), rhs))
+    return problems
 
 
 def check_discrete_10_is_derived(src, contract):
@@ -159,16 +186,54 @@ def check_discrete_enum(src, contract):
     return problems
 
 
-def _bounded_by_n(text: str, what: str) -> list[str]:
-    """Every loop over the discretes must be bounded by the symbol.
+def _loop_body(text: str, after_header: int) -> str:
+    """The loop's own body, brace-matched -- not a fixed window of characters.
+
+    An earlier version read 220 characters past the loop header, which meant a
+    harmless numeric loop sitting immediately above a discrete loop borrowed
+    the discrete loop's body and read as a truncated one. Matching braces
+    costs a dozen lines and removes the adjacency.
+    """
+    j = text.find(")", after_header)
+    if j < 0:
+        return ""
+    k = j + 1
+    while k < len(text) and text[k].isspace():
+        k += 1
+    if k < len(text) and text[k] == "{":
+        depth = 0
+        for e in range(k, len(text)):
+            if text[e] == "{":
+                depth += 1
+            elif text[e] == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[k:e + 1]
+        return text[k:]
+    e = text.find(";", k)
+    return text[k:e + 1] if e >= 0 else text[k:]
+
+
+def _bounded_by_n(text: str, what: str, markers=("discrete[",)) -> list[str]:
+    """Loops that TOUCH the discretes must be bounded by the symbol.
 
     A numeric literal would publish a fixed count that stops tracking the
     enum, which is how the upper discretes would quietly stop reaching a bus.
+
+    Narrowed from "any numerically bounded loop in this file": an unrelated
+    `for (int i = 0; i < 6; i++)` added here would have read as a truncated
+    discrete loop and failed. A false red is worse than a miss, because it
+    teaches people to ignore the tool -- so a loop counts only if its own
+    brace-matched body actually touches the discretes.
     """
-    loops = re.findall(r"for\s*\(\s*int\s+i\s*=\s*0\s*;\s*i\s*<\s*([A-Za-z0-9_]+)\s*;",
-                       text)
-    discrete_loops = [b for b in loops if "DISCRETE" in b or b.isdigit()]
-    bad = [b for b in discrete_loops if b != "OUT_DISCRETE_N"]
+    bad = []
+    for m in re.finditer(
+            r"for\s*\(\s*int\s+i\s*=\s*0\s*;\s*i\s*<\s*([A-Za-z0-9_]+)\s*;", text):
+        bound = m.group(1)
+        body = _loop_body(text, m.end())
+        if any(k in body for k in markers) and bound != "OUT_DISCRETE_N":
+            bad.append(bound)
+    bad = sorted(set(bad))
     if bad:
         return ["%s loops over the discretes with bound(s) %s, not "
                 "OUT_DISCRETE_N" % (what, ", ".join(bad))]
@@ -181,7 +246,8 @@ def _bounded_by_n(text: str, what: str) -> list[str]:
 def check_discrete_10_reaches_modbus(src, contract):
     """All eleven discretes reach FC2, and the FC1 mirror copies them."""
     text = src["out_modbus.c"]
-    problems = _bounded_by_n(text, "out_modbus.c")
+    problems = _bounded_by_n(text, "out_modbus.c",
+                             markers=("discrete[", "s_disc"))
     if not re.search(r"s_disc\[\s*\(\s*OUT_DISCRETE_N\s*\+\s*7\s*\)\s*/\s*8\s*\]", text):
         problems.append("the FC2 bitfield is no longer sized from "
                         "OUT_DISCRETE_N, so discrete 10 may not fit")
@@ -194,7 +260,8 @@ def check_discrete_10_reaches_modbus(src, contract):
 def check_discrete_10_reaches_bacnet(src, contract):
     """Eleven BIs get created, and discrete 10 has its active/inactive text."""
     text = src["out_bacnet.c"]
-    problems = _bounded_by_n(text, "out_bacnet.c")
+    problems = _bounded_by_n(text, "out_bacnet.c",
+                             markers=("discrete[", "Binary_Input", "BI_TEXT"))
     if not re.search(r"BI_TEXT\[\s*OUT_DISCRETE_N\s*\]", text):
         problems.append("BI_TEXT is no longer sized from OUT_DISCRETE_N")
     if "OUT_D_OUTPUT_NOT_PROTECTING" not in text:
