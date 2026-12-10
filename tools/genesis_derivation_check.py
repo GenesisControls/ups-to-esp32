@@ -26,7 +26,7 @@ because a bypassed UPS then reads Online = true with nothing on the bus to
 contradict it.
 
 The guarded half of the rule is pinned over there, by `points_selftest.py`
-asserting `Online = false` for `OL BYPASS` outright. We do not re-asserta it
+asserting `Online = false` for `OL BYPASS` outright. We do not re-assert it
 here: that would be a seventh written copy of the map, which is the problem
 this family of tools exists to shrink.
 
@@ -47,6 +47,19 @@ never a pass.
 IT READS WORKING TREES, NOT COMMITS, in both repos -- deliberately, to catch
 drift before it is pushed, which means a result here can change between two
 runs of unchanged code. The provenance line says which revisions were read.
+
+--firmware-only RUNS SIX OF THE EIGHT
+
+The last two checks read the register map in `ups-modbus-monitoring`, which
+is a private repo. `.github/workflows/ci.yml` therefore runs this script with
+`--firmware-only`: the fork is public, and giving its workflows a token for a
+private repo to complete a check is the wrong trade. The six that remain are
+the ones that pin the derivations, which is what no other tool reads.
+
+That flag halves the coverage, so it says so -- in the provenance block and
+again in the closing line. The count of checks that must run is pinned
+separately for each mode, so a green CI log cannot be read as a full run, and
+losing a check in either mode is still CANNOT VERIFY.
 """
 import os
 import re
@@ -63,7 +76,14 @@ SOURCES = {
     "out_bacnet.c": "firmware/components/out_bacnet/out_bacnet.c",
 }
 
+#: Pinned as literals, never as len(CHECKS): a count that tracks the list
+#: cannot notice a check that went missing from it. The three are
+#: cross-checked against each other and against the list's own tags before
+#: anything else runs, so adding a check and forgetting a literal is
+#: CANNOT VERIFY rather than a quieter green.
 EXPECTED_CHECKS = 8
+EXPECTED_FIRMWARE_CHECKS = 6
+EXPECTED_CONTRACT_CHECKS = 2
 
 
 class CannotVerify(Exception):
@@ -338,16 +358,42 @@ def check_contract_table_row(src, contract):
     raise CannotVerify("README has no discretes row for 0")
 
 
+#: (name, function, does it need the contract repo). The tag is what lets
+#: --firmware-only run the first six in CI, where the contract repo is
+#: private and absent, without the run being able to pretend it covered
+#: the other two.
 CHECKS = [
-    ("discrete 0 is the raw OL bit",        check_discrete_0_is_raw),
-    ("discrete 10 covers OFF and BYPASS",   check_discrete_10_is_derived),
-    ("the discrete enum and its count",     check_discrete_enum),
-    ("discrete 10 reaches Modbus",          check_discrete_10_reaches_modbus),
-    ("discrete 10 reaches BACnet",          check_discrete_10_reaches_bacnet),
-    ("register 13 orders worst first",      check_register_13_order),
-    ("README still carries the rule",       check_contract_rule),
-    ("README's discrete 0 row",             check_contract_table_row),
+    ("discrete 0 is the raw OL bit",      check_discrete_0_is_raw,          False),
+    ("discrete 10 covers OFF and BYPASS", check_discrete_10_is_derived,     False),
+    ("the discrete enum and its count",   check_discrete_enum,              False),
+    ("discrete 10 reaches Modbus",        check_discrete_10_reaches_modbus, False),
+    ("discrete 10 reaches BACnet",        check_discrete_10_reaches_bacnet, False),
+    ("register 13 orders worst first",    check_register_13_order,          False),
+    ("README still carries the rule",     check_contract_rule,              True),
+    ("README's discrete 0 row",           check_contract_table_row,         True),
 ]
+
+
+def check_the_counts_agree() -> None:
+    """The pinned literals must agree with each other and with the list.
+
+    This checks THIS FILE, not the firmware, and it runs before anything
+    else. Every count in this project that went stale did so because
+    someone added a subject and left the count behind.
+    """
+    if EXPECTED_FIRMWARE_CHECKS + EXPECTED_CONTRACT_CHECKS != EXPECTED_CHECKS:
+        raise CannotVerify(
+            "the pinned counts disagree: %d firmware + %d contract is not %d"
+            % (EXPECTED_FIRMWARE_CHECKS, EXPECTED_CONTRACT_CHECKS,
+               EXPECTED_CHECKS))
+    if len(CHECKS) != EXPECTED_CHECKS:
+        raise CannotVerify("CHECKS holds %d entries, not the pinned %d"
+                           % (len(CHECKS), EXPECTED_CHECKS))
+    tagged = sum(1 for _, _, needs in CHECKS if needs)
+    if tagged != EXPECTED_CONTRACT_CHECKS:
+        raise CannotVerify(
+            "%d checks are tagged as needing the contract, not the pinned %d"
+            % (tagged, EXPECTED_CONTRACT_CHECKS))
 
 
 def find_contract(argv: list[str]) -> Path:
@@ -386,26 +432,43 @@ def provenance(label: str, repo: Path) -> None:
 
 
 def main(argv: list[str]) -> int:
+    argv = list(argv)
+    firmware_only = "--firmware-only" in argv
+    if firmware_only:
+        argv.remove("--firmware-only")
+
+    contract_repo, contract = None, None
     try:
-        contract_repo = find_contract(argv)
+        check_the_counts_agree()
         src = {k: read(ROOT / v) for k, v in SOURCES.items()}
-        contract = read(contract_repo / "README.md")
+        if not firmware_only:
+            contract_repo = find_contract(argv)
+            contract = read(contract_repo / "README.md")
     except CannotVerify as e:
         print("CANNOT VERIFY: %s" % e)
         return 2
 
-    print("Derivation check -- both of these are WORKING TREES, not commits:")
+    expected = EXPECTED_FIRMWARE_CHECKS if firmware_only else EXPECTED_CHECKS
+
+    print("Derivation check -- read from %s, not from a commit:"
+          % ("one working tree" if firmware_only else "two working trees"))
     provenance("firmware", ROOT)
-    provenance("contract", contract_repo)
+    if contract_repo is not None:
+        provenance("contract", contract_repo)
+    else:
+        print("  %-9s NOT READ -- --firmware-only, so the %d checks that "
+              "read it did not run" % ("contract", EXPECTED_CONTRACT_CHECKS))
     print()
 
     ran, problems = 0, []
-    for name, fn in CHECKS:
+    for name, fn, needs in CHECKS:
+        if needs and firmware_only:
+            continue
         try:
             found = fn(src, contract)
         except CannotVerify as e:
             print("CANNOT VERIFY: %s" % e)
-            print("  (%d of %d checks had run)" % (ran, EXPECTED_CHECKS))
+            print("  (%d of %d checks had run)" % (ran, expected))
             return 2
         ran += 1
         if found:
@@ -417,14 +480,22 @@ def main(argv: list[str]) -> int:
             print("  ok    %s" % name)
 
     print()
-    if ran != EXPECTED_CHECKS:
+    if ran != expected:
         print("CANNOT VERIFY: %d of %d checks ran. A check that does not run "
-              "is not a check that passed." % (ran, EXPECTED_CHECKS))
+              "is not a check that passed." % (ran, expected))
         return 2
     if problems:
         print("DRIFT: %d problem(s). This firmware no longer derives its "
               "discretes the way the contract says." % len(problems))
         return 1
+    if firmware_only:
+        print("All %d firmware-side checks agree. THE CONTRACT SIDE WAS NOT "
+              "CHECKED: the rule these assertions enforce is written in the "
+              "contract repo README, which this run did not read. A green "
+              "--firmware-only run says the firmware still derives its "
+              "discretes as it did, not that the contract still asks for it."
+              % ran)
+        return 0
     print("All %d checks agree: discrete 0 is raw, and the licence for raw "
           "holds." % ran)
     return 0
