@@ -88,8 +88,11 @@ static uint8_t  s_cmd;          /* the command coil's one byte */
 
 /* The contiguous blocks of the address map, with the reserved ranges left
  * OUT. This is how "a planned address answers exception 02" is enforced: an
- * address inside no registered area is one the stack rejects, so 12-15 and
- * 19-23 are genuinely absent rather than reading as a value. Registering
+ * address inside no registered area is one the stack rejects, so 14-15 and
+ * 19-23 are genuinely absent rather than reading as a value. 12 and 13 are
+ * inside the first block below and answer with values: they left the reserved
+ * band on 2026-11-23. This said 12-15 until 2026-12-10, contradicting the
+ * block table seven lines down. Registering
  * 0..23 as one block and filling the gaps with 65535 would erase the
  * distinction between "this UPS does not report it" and "this adapter does
  * not have it", which a commissioning engineer needs. */

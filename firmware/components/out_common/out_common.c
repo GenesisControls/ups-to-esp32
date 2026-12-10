@@ -323,9 +323,12 @@ static void build(out_points_t *p)
     p->reg_live[OUT_R_FW_VERSION]   = true;
     p->reg_live[OUT_R_RESET_COUNT]  = true;
     p->reg_live[OUT_R_RESET_REASON] = true;
-    /* 12-15 and 19-23 stay false: reserved by the other track. Claiming one
+    /* 14-15 and 19-23 stay false: reserved by the other track. Claiming one
      * without going through them is how the two halves of the fleet end up
-     * meaning different things by the same address. */
+     * meaning different things by the same address. 12 and 13 left that band
+     * on 2026-11-23 and are set live by the loop above, which runs to
+     * OUT_R_UPS_STATE. This comment said 12-15 until 2026-12-10, contradicting
+     * that loop four lines up. */
 }
 
 static void tick(void *arg)

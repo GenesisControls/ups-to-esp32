@@ -19,7 +19,7 @@
  * Address space, signed off 2026-11-20:
  *   discretes 0-10    the UPS's state
  *   registers 0-7     the original points, LIVE at sites today
- *   registers 8-15    facts about the UPS      (12-15 reserved)
+ *   registers 8-15    facts about the UPS      (14-15 reserved)
  *   registers 16-23   facts about the adapter  (19-23 reserved)
  */
 #ifndef GENESIS_OUT_COMMON_H
