@@ -27,6 +27,19 @@ jobs:
       - name: let git read the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
+      # How the discretes are DERIVED, which no cross-track check reads. It is
+      # first because it costs a second and the builds cost minutes.
+      #
+      # --firmware-only runs six of the script's eight checks. The other two
+      # read the register map in GenesisControls/ups-modbus-monitoring, which
+      # is private; a public fork's workflow has no business holding a token
+      # for it, and checking it out here would be the wrong trade. So CI pins
+      # the derivations and the contract side stays a local run. The script
+      # prints which half it ran and says outright that the other did not,
+      # so a green log here cannot be read as full coverage.
+      - name: derivation check (firmware side)
+        run: python3 tools/genesis_derivation_check.py --firmware-only
+
       # rm -f firmware/sdkconfig: ESP-IDF reads SDKCONFIG_DEFAULTS only when
       # generating it, so a leftover file would build whatever board it names.
       - name: build for the Rev A board
