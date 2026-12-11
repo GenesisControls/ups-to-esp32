@@ -1137,16 +1137,56 @@ static esp_err_t post_cmd(httpd_req_t *req)
     int32_t arg = cJSON_IsNumber(ja) ? (int32_t)ja->valuedouble : 0;
 
     esp_err_t err = ESP_ERR_INVALID_ARG;
+    bool routed = false;      /* went through out_common, not straight to HID */
     const char *name = cJSON_IsString(jc) ? jc->valuestring : "";
     for (size_t i = 0; i < sizeof(CMDS) / sizeof(CMDS[0]); i++) {
         if (strcmp(name, CMDS[i].name) != 0) continue;
         ESP_LOGI(TAG, "command %s arg %ld", name, (long)arg);
+        /* The three battery tests go through out_common like every other
+         * protocol does. Until now this page called ups_hid_command directly,
+         * so it neither obeyed the two permission switches nor touched the
+         * rate limit -- which made the settings page's "at most one every 30
+         * minutes however many protocols ask" false of the page printing it,
+         * and let this button start a test a bus master would have been
+         * refused. Everything else here is a setting, not a test, and has no
+         * gate to go through. */
+        if (CMDS[i].cmd == UPS_CMD_TEST_QUICK ||
+            CMDS[i].cmd == UPS_CMD_TEST_DEEP  ||
+            CMDS[i].cmd == UPS_CMD_TEST_ABORT) {
+            out_common_request_test(
+                CMDS[i].cmd == UPS_CMD_TEST_DEEP  ? OUT_TEST_DEEP  :
+                CMDS[i].cmd == UPS_CMD_TEST_ABORT ? OUT_TEST_STOP  :
+                                                    OUT_TEST_QUICK,
+                "the web UI");
+            routed = true;
+            break;
+        }
         err = ups_hid_command(CMDS[i].cmd, arg);
         break;
     }
     cJSON_Delete(root);
 
     httpd_resp_set_type(req, "application/json");
+    if (routed) {
+        /* Read the outcome out of the record rather than off a return code.
+         * The two layers spend the same ESP_ERR_ values on different things:
+         * ESP_ERR_INVALID_STATE is "no UPS attached" below and "rate limited"
+         * above, ESP_ERR_NOT_ALLOWED is the charge guard below and "switched
+         * off" above. Mapping the code here would print a confident wrong
+         * sentence. The record already holds the right one, and it is the
+         * same sentence the Bus page shows. */
+        out_last_cmd_t lc;
+        out_common_last_command(&lc);
+        if (lc.valid && lc.ok) {
+            return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
+        }
+        char w[160], o[224];
+        int wn = snprintf(o, sizeof(o), "{\"ok\":false,\"error\":\"%s\"}",
+                          jesc(lc.valid && lc.why[0] ? lc.why
+                                                     : "the UPS refused it",
+                               w, sizeof(w)));
+        return httpd_resp_send(req, o, wn);
+    }
     if (err == ESP_OK) {
         return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
     }

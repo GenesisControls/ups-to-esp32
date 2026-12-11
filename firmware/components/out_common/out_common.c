@@ -860,8 +860,11 @@ esp_err_t out_common_request_test(out_test_t which, const char *via)
     if (!allowed) {
         ESP_LOGW(TAG, "%s requested via %s, but %s off on this board", what, via,
                  deep ? "deep tests are" : "commands are");
+        /* Not "bus commands": the web UI goes through this gate too now, and
+         * a page telling you the BUS is switched off while refusing its own
+         * button is a sentence that sends someone to the wrong place. */
         note_cmd(what, via, false, "%s switched off on this board",
-                 deep ? "deep tests are" : "bus commands are");
+                 deep ? "deep tests are" : "battery tests are");
         return ESP_ERR_NOT_ALLOWED;
     }
     ups_data_t d;

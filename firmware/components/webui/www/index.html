@@ -721,14 +721,15 @@ body.locked #menu-btn,body.mkauth #menu-btn{display:none}
 
 
       <div id="f-cmd">
-        <label class="chk"><input type="checkbox" id="bus-cmd"> allow a battery self-test to be started from the bus</label>
+        <label class="chk"><input type="checkbox" id="bus-cmd"> allow a battery self-test to be started from the bus or this page</label>
         <p class="note">Writing <b>Modbus coil 100</b>, or <b>BACnet BV1</b> (&ldquo;Start battery
           self-test&rdquo;), starts one quick test &mdash; a few seconds on battery. Refused unless
           the UPS reports it can self-test, and at most one every 30 minutes however many protocols
           ask. With this unticked, BV1 is still visible to a BMS but reports itself as not
-          writable, and a write to either address is refused.</p>
+          writable, a write to either address is refused, and the self-test button on the
+          Controls page is refused as well &mdash; one switch, every way in.</p>
 
-        <label class="chk"><input type="checkbox" id="bus-deep"> allow a <b>deep</b> battery test to be started from the bus</label>
+        <label class="chk"><input type="checkbox" id="bus-deep"> allow a <b>deep</b> battery test to be started from the bus or this page</label>
         <p class="note"><b>This one is not the same request.</b> A deep test is a runtime
           calibration: it runs the battery down to its low-battery level, which on a lightly loaded
           UPS is well over an hour, and the site is unprotected if the mains fails while it runs.
