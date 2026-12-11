@@ -5,6 +5,7 @@
 #include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include <stdarg.h>
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -91,6 +92,8 @@ static bool              s_deep_enabled = true;
 static int64_t           s_cmd_last_us;   /* any test start */
 static int64_t           s_deep_last_us;  /* deep starts only */
 static uint8_t           s_pend;          /* bit0 any, bit1 deep; in NVS */
+static out_last_cmd_t    s_last;          /* under s_lock */
+static int64_t           s_last_us;
 static uint32_t          s_devid = OUT_DEVID_DERIVE;
 static int               s_info_frames = OUT_INFOFRAMES_DEFAULT;
 static int               s_max_master = OUT_MAXMASTER_DEFAULT;
@@ -358,6 +361,41 @@ static void build(out_points_t *p)
 
 /* Defined below, beside the other NVS helpers. */
 static esp_err_t put_u8(const char *key, uint8_t v);
+
+/* Record what the bus asked for and what came of it. Called on every exit
+ * from out_common_request_test, including the ones that succeed, so the page
+ * can say "started" as well as why not. */
+static void note_cmd(const char *what, const char *via, bool ok, const char *fmt, ...)
+{
+    out_last_cmd_t n = { .valid = true, .ok = ok };
+    snprintf(n.what, sizeof n.what, "%s", what ? what : "");
+    snprintf(n.via,  sizeof n.via,  "%s", via  ? via  : "");
+    if (fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(n.why, sizeof n.why, fmt, ap);
+        va_end(ap);
+    }
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_last = n;
+    s_last_us = esp_timer_get_time();
+    xSemaphoreGive(s_lock);
+}
+
+void out_common_last_command(out_last_cmd_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    if (!s_lock) return;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_last;
+    if (s_last.valid) {
+        const int64_t d = esp_timer_get_time() - s_last_us;
+        out->ago_s = (uint32_t)(d > 0 ? d / 1000000 : 0);
+    }
+    xSemaphoreGive(s_lock);
+}
 
 static void tick(void *arg)
 {
@@ -822,12 +860,15 @@ esp_err_t out_common_request_test(out_test_t which, const char *via)
     if (!allowed) {
         ESP_LOGW(TAG, "%s requested via %s, but %s off on this board", what, via,
                  deep ? "deep tests are" : "commands are");
+        note_cmd(what, via, false, "%s switched off on this board",
+                 deep ? "deep tests are" : "bus commands are");
         return ESP_ERR_NOT_ALLOWED;
     }
     ups_data_t d;
     ups_hid_get(&d);
     if (!d.attached) {
         ESP_LOGW(TAG, "%s requested via %s, but no UPS is attached", what, via);
+        note_cmd(what, via, false, "no UPS is attached");
         return ESP_ERR_NOT_FOUND;
     }
     if (!(d.caps & UPS_CAP_TEST)) {
@@ -835,6 +876,8 @@ esp_err_t out_common_request_test(out_test_t which, const char *via)
          * One capability covers start and abort alike. */
         ESP_LOGW(TAG, "%s requested via %s, but this UPS does not report that it can",
                  what, via);
+        note_cmd(what, via, false,
+                 "this UPS does not report that it can self-test");
         return ESP_ERR_NOT_SUPPORTED;
     }
 
@@ -845,11 +888,19 @@ esp_err_t out_common_request_test(out_test_t which, const char *via)
                           "(minimum %lld min between tests)", what, via,
                      (long long)((now - s_cmd_last_us) / 1000000),
                      (long long)(CMD_MIN_GAP_US / 60000000));
+            note_cmd(what, via, false,
+                     "only %lld min since the last test; the minimum is %lld",
+                     (long long)((now - s_cmd_last_us) / 60000000),
+                     (long long)(CMD_MIN_GAP_US / 60000000));
             return ESP_ERR_INVALID_STATE;
         }
         if (deep && s_deep_last_us && (now - s_deep_last_us) < DEEP_MIN_GAP_US) {
             ESP_LOGW(TAG, "%s requested via %s %lldh after the last deep test; ignored "
                           "(minimum %lld h)", what, via,
+                     (long long)((now - s_deep_last_us) / 3600000000LL),
+                     (long long)(DEEP_MIN_GAP_US / 3600000000LL));
+            note_cmd(what, via, false,
+                     "only %lld h since the last deep test; the minimum is %lld",
                      (long long)((now - s_deep_last_us) / 3600000000LL),
                      (long long)(DEEP_MIN_GAP_US / 3600000000LL));
             return ESP_ERR_INVALID_STATE;
@@ -869,6 +920,14 @@ esp_err_t out_common_request_test(out_test_t which, const char *via)
                  what, via, esp_err_to_name(e),
                  deep ? ", which for a calibration means until the battery is low." : ".");
     }
+    /* The honest outcome, which is NOT what this function returns: it answers
+     * ESP_OK whatever the UPS said, so out_modbus counts a test as started
+     * when the UPS may have rejected it. Left alone here because the counter
+     * and the BACnet reply both read that return; this record is the one
+     * place the real answer survives. */
+    if (e == ESP_OK) note_cmd(what, via, true, NULL);
+    else             note_cmd(what, via, false, "the UPS refused it: %s",
+                              esp_err_to_name(e));
     return ESP_OK;
 }
 

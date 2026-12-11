@@ -2405,6 +2405,27 @@ function busUI(b){
   if(b.tcp_en && tcp.running){
     comms+=rows(`Modbus TCP (port ${tcp.port||b.mbport||502})`, tcp, mbRows(tcp));
   }
+  // The last command and why it did or did not run. Shared by all three
+  // protocols because the gates are, and shown even when no protocol is
+  // running, since "commands are switched off" is itself the answer.
+  const lc=b.lastcmd;
+  if(lc){
+    const ago=lc.ago_s<60?`${lc.ago_s||0} s ago`
+             :lc.ago_s<3600?`${Math.round(lc.ago_s/60)} min ago`
+             :`${Math.round(lc.ago_s/3600)} h ago`;
+    comms+=`<table class="tbl">
+       <tr><th colspan="2">Last command</th></tr>
+       <tr><td>Asked for</td><td>${esc(lc.what||'')}</td></tr>
+       <tr><td>From</td><td>${esc(lc.via||'')}</td></tr>
+       <tr><td>When</td><td>${ago}</td></tr>
+       <tr><td>Result</td><td>${lc.ok?'sent to the UPS'
+          :'<b>refused</b> &mdash; '+esc(lc.why||'')}</td></tr>
+     </table>
+     <p class="note">A refused command is silent on the bus: the master is
+       acknowledged and nothing happens, so this is the only place that says
+       why. Rate limits are shared across protocols &mdash; a test started
+       from BACnet or this page blocks a Modbus one for the same half hour.</p>`;
+  }
   $('bus-comms').innerHTML = comms &&
     comms+`<p class="note">Counters are since the last restart, not stored. Silence on the trunk
        while its other devices work usually means the baud or data format is wrong; collisions

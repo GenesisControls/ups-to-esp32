@@ -416,4 +416,28 @@ esp_err_t out_common_set_deep_enabled(bool on);
  * else; every refusal is already logged here. */
 esp_err_t out_common_request_test(out_test_t which, const char *via);
 
+/* The last command the bus (or the web UI) asked for, and what came of it.
+ *
+ * This exists because a refused command is SILENT on Modbus. esp-modbus has
+ * no hook that can fail a coil write, so the master gets an ordinary ACK and
+ * the board simply does nothing -- indistinguishable, from a BMS, from an
+ * address that was never wired. Every refusal is logged, but a site has no
+ * console. Without this, the only way to tell a rate limit from a wrong
+ * address is a serial cable, which is not a commissioning procedure.
+ *
+ * `why` is empty when the command was carried out; `ok` false with an empty
+ * `why` cannot happen. Both strings are already human-readable: the web UI
+ * prints them as they are rather than mapping a code it would have to keep
+ * in step with this file. */
+typedef struct {
+    bool     valid;     /* false until something has asked for a test */
+    bool     ok;        /* the command reached the UPS */
+    uint32_t ago_s;     /* seconds since it was asked for */
+    char     what[48];  /* which test */
+    char     via[56];   /* who asked: coil, object or the web UI */
+    char     why[96];   /* why not, in words */
+} out_last_cmd_t;
+
+void out_common_last_command(out_last_cmd_t *out);
+
 #endif /* GENESIS_OUT_COMMON_H */

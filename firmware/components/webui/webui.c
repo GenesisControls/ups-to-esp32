@@ -442,12 +442,31 @@ static esp_err_t get_status(httpd_req_t *req)
         n += snprintf(AT(n), ROOM(n),
                   ",\"mstp\":{\"running\":%s,\"requests\":%u,\"quiet_s\":%lld,"
                   "\"baud\":%d,\"mac\":%d,\"bytes_tx\":%u,\"bytes_rx\":%u,"
-                  "\"tests\":%u}}",
+                  "\"tests\":%u}",
                   bac.running ? "true" : "false", (unsigned)bac.requests,
                   QUIET(bac.last_request_us),
                   bac.baud, bac.mac,
                   (unsigned)bac.bytes_tx, (unsigned)bac.bytes_rx,
                   (unsigned)bac.tests_started);
+
+        /* Why the last command did or did not happen. A refused coil write
+         * says nothing on the wire -- esp-modbus ACKs it either way -- so
+         * this is the only place a site can tell a rate limit from a wrong
+         * address without a serial cable. Shared by all three protocols,
+         * because the gates are. */
+        out_last_cmd_t lc;
+        out_common_last_command(&lc);
+        if (lc.valid) {
+            char c1[112], c2[128], c3[208];
+            n += snprintf(AT(n), ROOM(n),
+                      ",\"lastcmd\":{\"ok\":%s,\"ago_s\":%u,\"what\":\"%s\","
+                      "\"via\":\"%s\",\"why\":\"%s\"}",
+                      lc.ok ? "true" : "false", (unsigned)lc.ago_s,
+                      jesc(lc.what, c1, sizeof(c1)),
+                      jesc(lc.via,  c2, sizeof(c2)),
+                      jesc(lc.why,  c3, sizeof(c3)));
+        }
+        n += snprintf(AT(n), ROOM(n), "}");
         #undef QUIET
     }
 #if CONFIG_UPSA_TAILSCALE
