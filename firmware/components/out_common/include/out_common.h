@@ -383,7 +383,20 @@ typedef enum {
  * it runs the pack down to the low-battery threshold, which on a lightly
  * loaded unit is well over an hour with the site unprotected if the mains
  * fails meanwhile. One checkbox authorising both would have been the wrong
- * shape for a trunk nobody authenticates. Off by default. */
+ * shape for a trunk nobody authenticates, so deep keeps a switch of its own.
+ *
+ * ON by default since 2026-12-11, Tobias's call for a ~20 site fleet where
+ * requiring a web-UI visit per board to permit a calibration was the greater
+ * cost. The separate switch stays, so a site can still refuse deep tests
+ * while keeping the quick one.
+ *
+ * What that default does NOT authorise, because these refuse independently
+ * of it: a UPS whose own report descriptor does not claim it can self-test;
+ * a test inside half an hour of any other; a deep test inside twenty-four
+ * hours of the last; and -- in ups_hid.c, below every caller, bus and web UI
+ * alike -- a battery under 99.5 %. What remains is one calibration per unit
+ * per day, startable by anyone on a trunk nobody authenticates. That is the
+ * trade this default makes, written down so it is not rediscovered. */
 bool      out_common_deep_enabled(void);
 esp_err_t out_common_set_deep_enabled(bool on);
 

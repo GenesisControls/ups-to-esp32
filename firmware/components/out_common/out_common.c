@@ -63,9 +63,9 @@ static int               s_addr = OUT_ADDR_DEFAULT;
 static int               s_baud = OUT_BAUD_AUTO;
 static out_fmt_t         s_fmt = OUT_FMT_8N1;
 static bool              s_cmd_enabled = true;   /* self-test from the bus */
-/* Off by default, unlike the quick test: see out_common.h for why a runtime
- * calibration is not the same kind of request. */
-static bool              s_deep_enabled;
+/* On by default since 2026-12-11 -- Tobias's call for the fleet. See
+ * out_common.h for what that authorises and what refuses it regardless. */
+static bool              s_deep_enabled = true;
 static uint32_t          s_devid = OUT_DEVID_DERIVE;
 static int               s_info_frames = OUT_INFOFRAMES_DEFAULT;
 static int               s_max_master = OUT_MAXMASTER_DEFAULT;

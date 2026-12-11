@@ -154,9 +154,9 @@ static void cmd_check(inst_t *in)
         out_test_t  which;
         const char *via;
     } CMD[] = {
-        { 1u << 0, OUT_TEST_QUICK, "Modbus coil 100" },
-        { 1u << 1, OUT_TEST_DEEP,  "Modbus coil 101" },
-        { 1u << 2, OUT_TEST_STOP,  "Modbus coil 102" },
+        { 1u << 0, OUT_TEST_QUICK, "Modbus coil 100 (0-based; Niagara 00101)" },
+        { 1u << 1, OUT_TEST_DEEP,  "Modbus coil 101 (0-based; Niagara 00102)" },
+        { 1u << 2, OUT_TEST_STOP,  "Modbus coil 102 (0-based; Niagara 00103)" },
     };
 
     for (unsigned k = 0; k < sizeof CMD / sizeof CMD[0]; k++) {
