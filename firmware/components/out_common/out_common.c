@@ -36,6 +36,7 @@ static const char *TAG = "outcom";
 #define KEY_MBPORT      "oc_mbport"
 #define KEY_TCPUID      "oc_tcpuid"
 #define KEY_TCPEN       "oc_tcpen"
+#define KEY_TPEND       "oc_tpend"
 
 /* Comm-OK's threshold. The other track's README specifies 10 s, and upstream
  * independently arrives at the same number: FAILURES_BEFORE_RESET (5) polls
@@ -66,6 +67,30 @@ static bool              s_cmd_enabled = true;   /* self-test from the bus */
 /* On by default since 2026-12-11 -- Tobias's call for the fleet. See
  * out_common.h for what that authorises and what refuses it regardless. */
 static bool              s_deep_enabled = true;
+/* A stuck or misconfigured master must not be able to cycle the battery. A
+ * quick test is seconds of load on battery; one every half hour is generous
+ * for any real use and useless as a way to flatten a pack.
+ *
+ * A deep test is a different animal and gets a different number. It runs the
+ * pack down to the low-battery threshold, so more than one a day is not
+ * maintenance, it is wear -- and on a site where the mains is poor it is wear
+ * with the load unprotected. */
+#define CMD_MIN_GAP_US  (30LL * 60 * 1000000)
+#define DEEP_MIN_GAP_US (24LL * 60 * 60 * 1000000)
+
+/* Test cooldowns. Kept here rather than beside the gate because
+ * load_settings() has to re-arm them at boot, and it runs well above it.
+ *
+ * s_pend is the part that survives a power cycle: bit 0 says an any-test
+ * cooldown is owed, bit 1 a deep one. It cannot store WHEN, because this
+ * board has no wall clock -- SNTP needs a network and the RS485 board joins
+ * none -- so the board cannot know how long it spent powered off. The rule
+ * that follows is that a restart RE-ARMS a cooldown in full rather than
+ * resuming it: a power cycle can only ever extend one, never shorten it,
+ * which is what stops a restart being a way around the 24 h deep limit. */
+static int64_t           s_cmd_last_us;   /* any test start */
+static int64_t           s_deep_last_us;  /* deep starts only */
+static uint8_t           s_pend;          /* bit0 any, bit1 deep; in NVS */
 static uint32_t          s_devid = OUT_DEVID_DERIVE;
 static int               s_info_frames = OUT_INFOFRAMES_DEFAULT;
 static int               s_max_master = OUT_MAXMASTER_DEFAULT;
@@ -331,11 +356,27 @@ static void build(out_points_t *p)
      * that loop four lines up. */
 }
 
+/* Defined below, beside the other NVS helpers. */
+static esp_err_t put_u8(const char *key, uint8_t v);
+
 static void tick(void *arg)
 {
     (void)arg;
     /* Wraps 0..65534 so it never lands on 65535, which means "no data". */
     s_heartbeat = (uint16_t)((s_heartbeat + 1) % (OUT_REG_MAX_REAL + 1));
+
+    if (s_pend) {
+        const int64_t now = esp_timer_get_time();
+        uint8_t done = 0;
+        if ((s_pend & 1u) && s_cmd_last_us &&
+            (now - s_cmd_last_us) >= CMD_MIN_GAP_US) done |= 1u;
+        if ((s_pend & 2u) && s_deep_last_us &&
+            (now - s_deep_last_us) >= DEEP_MIN_GAP_US) done |= 2u;
+        if (done) {
+            s_pend &= (uint8_t)~done;
+            put_u8(KEY_TPEND, s_pend);
+        }
+    }
 
     out_points_t fresh;
     build(&fresh);
@@ -406,6 +447,20 @@ static void load_settings(void)
     if (nvs_get_u8(h, KEY_CMD, &cm) == ESP_OK) s_cmd_enabled = cm != 0;
     uint8_t dp = 0;
     if (nvs_get_u8(h, KEY_DEEP, &dp) == ESP_OK) s_deep_enabled = dp != 0;
+    uint8_t tp = 0;
+    if (nvs_get_u8(h, KEY_TPEND, &tp) == ESP_OK && tp) {
+        /* Re-arm from now, not from whenever the test really ran: see s_pend.
+         * Clamped off zero because the gate reads 0 as "no test yet". */
+        int64_t t = esp_timer_get_time();
+        if (!t) t = 1;
+        s_pend = tp;
+        if (tp & 1u) s_cmd_last_us  = t;
+        if (tp & 2u) s_deep_last_us = t;
+        ESP_LOGW(TAG, "a test cooldown survived the restart: %s%s re-armed in "
+                 "full, because this board cannot tell how long it was off",
+                 (tp & 1u) ? "30 min" : "",
+                 (tp & 2u) ? ((tp & 1u) ? " and 24 h" : "24 h") : "");
+    }
     uint8_t fm = 0;
     if (nvs_get_u8(h, KEY_FMT, &fm) == ESP_OK &&
         fm >= OUT_FMT_8N1 && fm <= OUT_FMT_8N2) s_fmt = (out_fmt_t)fm;
@@ -746,19 +801,6 @@ esp_err_t out_common_set_deep_enabled(bool on)
     return e;
 }
 
-/* A stuck or misconfigured master must not be able to cycle the battery. A
- * quick test is seconds of load on battery; one every half hour is generous
- * for any real use and useless as a way to flatten a pack.
- *
- * A deep test is a different animal and gets a different number. It runs the
- * pack down to the low-battery threshold, so more than one a day is not
- * maintenance, it is wear -- and on a site where the mains is poor it is wear
- * with the load unprotected. */
-#define CMD_MIN_GAP_US  (30LL * 60 * 1000000)
-#define DEEP_MIN_GAP_US (24LL * 60 * 60 * 1000000)
-static int64_t s_cmd_last_us;       /* any test start */
-static int64_t s_deep_last_us;      /* deep starts only */
-
 esp_err_t out_common_request_test(out_test_t which, const char *via)
 {
     const bool deep = (which == OUT_TEST_DEEP);
@@ -814,6 +856,8 @@ esp_err_t out_common_request_test(out_test_t which, const char *via)
         }
         s_cmd_last_us = now;
         if (deep) s_deep_last_us = now;
+        const uint8_t np = (uint8_t)(s_pend | 1u | (deep ? 2u : 0u));
+        if (np != s_pend) { s_pend = np; put_u8(KEY_TPEND, s_pend); }
     }
 
     const esp_err_t e = ups_hid_command(
